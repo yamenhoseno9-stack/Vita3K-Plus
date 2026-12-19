@@ -118,6 +118,29 @@ EXPORT(int, _sceDisplayGetResolutionInfoInternal) {
     return UNIMPLEMENTED();
 }
 
+static void limit_frame_rate(EmuEnvState &emuenv, SceUID thread_id) {
+    constexpr int VBLANK_RATE = 60;
+    const int limit = emuenv.cfg.frame_limit;
+    if (limit <= 0 || limit >= VBLANK_RATE)
+        return;
+
+    DisplayState &display = emuenv.display;
+    uint64_t target;
+    {
+        const std::lock_guard<std::mutex> lock(display.frame_limit_mutex);
+        const double now = static_cast<double>(display.vblank_count.load());
+        double next = display.frame_limit_target + static_cast<double>(VBLANK_RATE) / limit;
+        if (next < now)
+            next = now;
+        display.frame_limit_target = next;
+        target = static_cast<uint64_t>(next);
+    }
+
+    const auto &thread = emuenv.kernel.get_thread(thread_id);
+    wait_vblank(display, emuenv.kernel, thread, target, false);
+}
+
+
 EXPORT(SceInt32, _sceDisplaySetFrameBuf, const SceDisplayFrameBuf *pFrameBuf, SceDisplaySetBufSync sync, uint32_t *pFrameBuf_size) {
     TRACY_FUNC(_sceDisplaySetFrameBuf, pFrameBuf, sync, pFrameBuf_size);
     if (!pFrameBuf)
@@ -157,6 +180,7 @@ EXPORT(SceInt32, _sceDisplaySetFrameBuf, const SceDisplayFrameBuf *pFrameBuf, Sc
 
     emuenv.display.last_setframe_vblank_count = emuenv.display.vblank_count.load();
     emuenv.frame_count++;
+    limit_frame_rate(emuenv, thread_id);
 
 #ifdef TRACY_ENABLE
     FrameMarkNamed("SCE frame buffer"); // Tracy - Secondary frame end mark for the emulated frame buffer
